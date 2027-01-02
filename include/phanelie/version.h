@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "phanelie/export.h"
+
 namespace phanelie {
 
 struct Version {
@@ -10,7 +12,7 @@ struct Version {
     std::uint32_t patch;
 };
 
-Version version() noexcept;
-const char* version_string() noexcept;
+PHANELIE_PHOTO_CORE_EXPORT Version version() noexcept;
+PHANELIE_PHOTO_CORE_EXPORT const char* version_string() noexcept;
 
 } // namespace phanelie

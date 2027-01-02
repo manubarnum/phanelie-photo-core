@@ -1,7 +1,7 @@
 # Spécifications techniques — Phanelie Photo Core
 
-**Statut :** spécification initiale — à valider avant implémentation  
-**Version :** 0.1.0  
+**Statut :** lot 1 du module exposition implémenté ; arrondi groupé hors périmètre actuel
+**Version :** 0.1.0
 **Langue :** documentation de conception en français
 
 ## 1. Objectif
@@ -88,11 +88,59 @@ Valeurs exactes dérivées des index :
 
 Les valeurs affichées peuvent être arrondies. Par exemple, la position de vitesse 15 correspond exactement à 1/128 s mais s’affiche 1/125 s ; la position 51 correspond exactement à 32 s mais s’affiche 30 s. De même, une ouverture exacte proche de 5,657 peut être affichée f/5,6.
 
-La convention de variation relative de Phanélie doit être préservée :
+Les tables numériques nominales du noyau conservent les valeurs Phanélie : nombres f nominaux, durées nominales en secondes et ISO nominaux. Elles sont exposées pour l’interopérabilité des tables, mais ne servent pas aux calculs physiques. Les libellés, notamment `1/125 s`, restent du ressort des interfaces. À l’index vitesse 15, la valeur nominale numérique est `1/125` seconde (`0,008 s`), tandis que la durée physique exacte est `1/128` seconde (`0,0078125 s`).
+
+Les conversions exactes index → physique sont :
+
+- ouverture : `2^((index + 3) / 6)` ;
+- durée : `2^((index - 36) / 3)` secondes ;
+- ISO : `100 × 2^(index / 3)`.
+
+Les positions continues d’une mesure physique (par exemple des valeurs EXIF) sont calculées sans arrondi et sans bornage :
+
+- ouverture : `6 × log2(f_number) - 3` ;
+- durée : `36 + 3 × log2(shutter_time_seconds)` ;
+- ISO : `3 × log2(iso_value / 100)`.
+
+Les entrées physiques doivent être finies et strictement positives. La conversion vers les indices de table arrondit les positions au plus proche (demi-valeur éloignée de zéro), puis les borne aux limites configurées. Les positions continues restent utilisables hors des tables. `nearest_table_indices` borne les indices optiques aux limites configurées et remet toujours `nd_density_thirds` à zéro, car les valeurs physiques EXIF ne décrivent pas un filtre ND. Pour une photo réelle, `photo_delta_thirds` calcule le delta contre les indices proches et la correction hors table à partir des bornes physiques intégrées (0–24, 0–51, 0–24), indépendamment des limites configurées pour les réglages choisis.
+
+La convention de variation relative de Phanélie doit être préservée. L’API manipule des deltas entiers en **tiers d’IL** :
 \[
-\Delta IL = -\Delta Ouverture + \Delta Vitesse + \Delta ISO - \Delta ND
+\Delta_{tiers} = -\Delta Ouverture_{tiers} + \Delta Vitesse_{tiers} + \Delta ISO_{tiers} - \Delta ND_{tiers}
 \]
-Les signes et les unités doivent être explicités dans l’API et confirmés par les tests de référence avant implémentation.
+Le delta en IL/EV s’obtient ensuite par \(\Delta_{IL/EV}=\Delta_{tiers}/3\). Les signes et les unités sont explicités dans l’API et couverts par les tests de référence du lot 1.
+
+Convention de référence pour les variations discrètes : chaque delta d’index est un nombre entier de tiers d’IL. Une augmentation de l’index d’ouverture correspond à un nombre f plus grand et réduit l’exposition ; une augmentation de l’index de vitesse correspond à une durée plus longue et augmente l’exposition ; une augmentation de l’index ISO augmente la sensibilité ; une augmentation de ND correspond à une atténuation plus forte et réduit l’exposition. Ainsi, `ΔOuverture`, `ΔVitesse`, `ΔISO` et `ΔND` sont des nombres de pas d’un tiers d’IL, avec les signes de la formule ci-dessus.
+
+Cas numériques de référence pour la formule (les entrées sont des deltas d’index, donc des tiers d’IL ; le calcul divise leur somme signée par 3 pour obtenir le résultat en IL/EV) :
+
+| ΔOuverture | ΔVitesse | ΔISO | ΔND | Calcul | ΔIL attendu |
+|---:|---:|---:|---:|---|---:|
+| 0 | 0 | 0 | 0 | 0 | 0 |
+| +3 | 0 | 0 | 0 | −3/3 | −1 |
+| 0 | +3 | 0 | 0 | +3/3 | +1 |
+| 0 | 0 | +3 | 0 | +3/3 | +1 |
+| 0 | 0 | 0 | +3 | −3/3 | −1 |
+| +3 | +3 | 0 | 0 | −3/3 + 3/3 | 0 |
+| +3 | +6 | +3 | +3 | −3/3 + 6/3 + 3/3 − 3/3 | +1 |
+
+Ces exemples correspondent aux valeurs physiques exactes des tables : trois pas d’ouverture multiplient le nombre f par `√2` (l’index 0 donne exactement `√2`, et l’index 3 donne exactement `2`), trois pas de durée doublent le temps, et trois pas ISO doublent l’ISO. Trois pas ND supplémentaires ajoutent une atténuation de 1 IL. Les valeurs d’affichage arrondies ne participent pas à ces calculs. Ces cas sont couverts par les tests du lot 1.
+
+Dans l’API, les écarts discrets sont retournés en tiers d’IL entiers. Les modes d’exposition de l’application ne sont pas confondus avec les automatismes de boîtier : `compensate_equivalence` représente uniquement le comportement Équivalence. En mode Libre, aucune compensation n’est automatique ; changer un réglage ou la densité ND ne fait que changer le delta calculé.
+
+La compensation d’équivalence prend un réglage modifié, son nouvel index et un réglage verrouillé. Le troisième réglage compense exactement ; le verrouillé et le filtre ND restent inchangés. Une cible hors de la table est une erreur d’index. Une compensation qui dépasserait les limites retourne un statut de butée et ne fournit aucun résultat partiel.
+
+Les densités ND sont des tiers d’IL et sont bornées par défaut à `0..45`. Les préréglages sont : aucun `0`, ND8 `9`, ND64 `18` et ND1000 `30`. Le filtre libre proposé par l’interface utilise `3..45` par pas de `3`, mais le noyau accepte toute densité entière dans ses limites. La compensation ND modifie la densité demandée et compense sur le réglage choisi : ouverture `−d`, vitesse ou ISO `+d`, où `d` est la variation ND en tiers. Le réglage par défaut est la vitesse, sauf si elle est verrouillée ; dans ce cas l’ouverture est choisie.
+
+Les fonctions du lot 1 retournent un `ExposureStatus` explicite : succès, argument invalide, limites invalides, index hors limites ou butée de compensation. Les résultats sont `[[nodiscard]]` et les paramètres de sortie ne sont écrits qu’en cas de succès. Les limites Phanélie sont les valeurs par défaut ; les limites personnalisées peuvent restreindre les indices accessibles et le ND maximal. Le delta d’une photo réelle ne dépend pas de ces limites. Pour `relative_delta_thirds`, l’exposition courante est vérifiée contre les limites configurées ; la référence est vérifiée contre les mêmes limites optiques et un plafond ND de `max(45, nd_max_thirds)`.
+
+La validation C++ rejette les états d’exposition invalides avant le calcul, même lorsque certains appels Dart de bas niveau ne vérifient pas eux-mêmes leurs index. Les grandeurs physiques doivent être positives et finies. Cette validation volontairement plus stricte évite de propager des états incohérents.
+
+Les valeurs flottantes sont des `double` IEEE-754 binary64 sur les cibles prises en charge. La validation des entrées finies/positives inspecte leur représentation binaire ; elle ne repose pas sur `std::isfinite`. Les subnormaux positifs sont acceptés : leur logarithme est calculé par décomposition binaire et reste fini. Zéro, les valeurs négatives, NaN et les infinis sont rejetés. La garde reçoit la valeur par référence constante pour conserver l’inspection des bits sous les optimisations flottantes relâchées. Elle ne peut toutefois pas récupérer un NaN que le code appelant aurait déjà transformé ou éliminé en étant compilé avec `-ffast-math` ; les appelants doivent transmettre les objets binaires sans opérations flottantes supposant leur finitude.
+
+Pour rapprocher les résultats de position des versions Dart sur toutes les plateformes, compiler le noyau sans optimisations flottantes relâchées : `-fno-fast-math` pour GCC/Clang, `/fp:precise` pour MSVC. Les bibliothèques mathématiques peuvent différer de quelques ULP près d’un demi-cran. Dart calcule `log2(x)` par `log(x)/ln(2)` ; les résultats proches d’une frontière d’arrondi peuvent donc choisir l’index adjacent selon la plateforme.
+
+L’export de symboles C++ ne garantit pas une ABI C++ stable entre compilateurs, versions ou environnements. L’API C++ requiert un consommateur compatible avec le même ABI. Une future façade C séparée devra utiliser des types C à largeur fixe, des statuts explicites et des structures versionnées ou opaques ; elle ne fait pas partie du lot 1.
 
 Les concepts de compensation photographique ne doivent pas être confondus avec les automatismes d’un boîtier. Les modes d’exposition de l’application (équivalence/libre) et les modes réflexes (priorité ouverture, priorité vitesse, manuel, ISO auto) doivent rester des notions distinctes.
 
@@ -183,6 +231,14 @@ Les types et noms d’arguments doivent rendre les unités visibles. Aucun méla
 
 L’API C++ expose des types et fonctions documentés, sans dépendance à Unreal. Unreal pourra appeler le noyau depuis un module C++ du projet.
 
+La cible d’intégration est **Unreal Engine 5.9**. Les toolchains de référence documentées par Epic pour cette version sont Clang 20.1.8 sous Linux, Android NDK r27c, et MSVC 14.38 au minimum (la version MSVC recommandée dans les notes 5.9 est plus récente). Vérifier aussi les SDK/compilateurs réellement sélectionnés par l’installation UE 5.9 : les valeurs ci-dessus ne garantissent pas à elles seules la compatibilité d’un binaire construit hors de cette toolchain. Voir les [notes de version UE 5.9](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes?application_version=5.9) et les [prérequis Linux UE 5.9](https://dev.epicgames.com/documentation/unreal-engine/linux-development-requirements-for-unreal-engine?lang=en-US).
+
+L’export de symbole fourni par `export.h` ne stabilise pas l’ABI C++ entre toolchains. CMake génère un `export.h` propre à la plateforme et à la configuration ; il faut générer ou récupérer l’en-tête correspondant au binaire fourni, avec les en-têtes publics sous `include/`. Si les sources sont recompilées dans un module Unreal, choisir `FPSemantics = FPSemanticsMode.Precise` pour garder le comportement IEEE attendu par la validation et les calculs. Tenir compte des contraintes PCH d’Unreal quand cette directive change les options flottantes du module : fournir un PCH privé compatible lorsque nécessaire. `NoPCHs` est une solution de repli, déconseillée, et ne doit être envisagée que si un PCH privé ne convient pas.
+
+Pour une bibliothèque partagée, fournir à Unreal les en-têtes installés, la bibliothèque d’import et la DLL correspondante sous Windows, ou le `.so` sous Linux/Android, puis rendre le binaire disponible à l’exécution. Sous Windows, compiler en Release avec `/MD` afin d’utiliser la CRT dynamique attendue. Sous Linux/Android, compiler le `.so` avec la toolchain Unreal de la plateforme cible afin d’éviter une dépendance à une version de glibc plus récente que celle disponible sur les appareils visés. Microsoft documente `/fp:fast` comme autorisant des réordonnancements et des transformations qui peuvent ignorer le comportement IEEE de NaN et des infinis ; ne pas l’utiliser pour compiler ce noyau. `/fp:precise` conserve le comportement spécifié pour les valeurs spéciales, mais ne promet pas une identité bit à bit entre bibliothèques mathématiques ou toolchains. Régler et vérifier explicitement les options de compilation de la cible qui compile le noyau ; ne pas déduire les options effectives du seul nom de configuration Unreal. Voir la documentation Microsoft sur [`/fp`](https://learn.microsoft.com/en-us/cpp/build/reference/fp-specify-floating-point-behavior). Pour une bibliothèque statique, fournir l’archive `.lib`/`.a`, les en-têtes et définir `PHANELIE_PHOTO_CORE_STATIC` sur la cible Unreal. La cible CMake installée propage déjà cette définition aux consommateurs CMake ; un futur `Build.cs` devra la définir explicitement. Aucun module Unreal n’est créé dans ce lot.
+
+Après installation, un consommateur CMake utilise `find_package(PhaneliePhotoCore CONFIG REQUIRED)` et lie `Phanelie::PhotoCore`. Un exemple minimal est fourni dans `examples/installed-consumer/`.
+
 ### 7.2 API C ABI pour Dart FFI
 
 La façade C doit :
@@ -198,7 +254,7 @@ Les bindings Dart sont maintenus séparément du cœur.
 
 ## 8. Tests et compatibilité
 
-Avant de remplacer une fonction Dart existante, établir des tests de caractérisation à partir des tests et résultats de Phanélie.
+Les tests de caractérisation du lot 1 reprennent les formules, plages et cas numériques des tests Dart de Phanélie, sans dépendance d’exécution au dépôt Dart.
 
 Priorités :
 

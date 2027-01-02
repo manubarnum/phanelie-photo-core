@@ -11,9 +11,10 @@ Centraliser les calculs photographiques dans une bibliothèque C++ portable, tes
 
 ## État du projet
 
-Le dépôt commence par la spécification et l’analyse comparative. Aucun code de production n’est encore présent.
+Le socle C++17 et le lot fondamental du module exposition sont en place : la bibliothèque expose les conversions, les écarts et les compensations d’exposition. L’arrondi groupé au pas d’un IL et les autres modules photographiques restent à implémenter.
 
 - [Spécifications techniques](documentation/SPECIFICATIONS.md)
+- [Unités et conventions](documentation/UNITS.md)
 - [Comparaison avec Photivra](documentation/PHOTIVRA_COMPARISON.md)
 
 ## Socle technique visé
@@ -23,6 +24,8 @@ Le dépôt commence par la spécification et l’analyse comparative. Aucun code
 - API C++ et façade C ABI
 - Linux, Windows et Android
 - Tests automatisés des formules et des cas limites
+
+La cible CMake `Phanelie::PhotoCore` peut être construite en bibliothèque partagée (par défaut) ou statique avec `PHANELIE_BUILD_SHARED`. CMake génère `phanelie/export.h` pour gérer l’export/import des symboles et l’installe avec les en-têtes publics. Après installation, les projets CMake peuvent la charger avec `find_package(PhaneliePhotoCore CONFIG REQUIRED)`. Un exemple est disponible dans [examples/installed-consumer](examples/installed-consumer/). L’API C ABI destinée à Dart FFI n’est pas encore présente.
 
 ## Principe de compatibilité
 
